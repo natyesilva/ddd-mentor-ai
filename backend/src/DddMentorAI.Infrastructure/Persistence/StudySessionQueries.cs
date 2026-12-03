@@ -1,5 +1,6 @@
 using DddMentorAI.Application.DTOs.Responses.StudySession;
 using DddMentorAI.Application.Interfaces.Queries;
+using DddMentorAI.Domain.Enums;
 using DddMentorAI.Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
 
@@ -86,4 +87,12 @@ public class StudySessionQueries : IStudySessionQueries
             CreatedAt = m.CreatedAt
         }).ToList();
     }
+
+    public Task<int> CountMentorRepliesSinceAsync(string userId, DateTime sinceUtc, CancellationToken cancellationToken = default) =>
+        _context.Messages
+            .AsNoTracking()
+            .Where(m => m.Role == MessageRole.Assistant
+                && m.CreatedAt >= sinceUtc
+                && _context.StudySessions.Any(s => s.Id == m.StudySessionId && s.UserId == userId))
+            .CountAsync(cancellationToken);
 }
