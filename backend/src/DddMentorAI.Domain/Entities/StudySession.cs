@@ -38,6 +38,16 @@ public class StudySession
 
     public IReadOnlyCollection<Message> Messages => _messages.AsReadOnly();
 
+    /// <summary>
+    /// Tokens gastos pelo mentor nesta sessão (base do teto de custo por sessão).
+    /// </summary>
+    public int TokensUsed => _messages.Sum(m => m.TokensUsed);
+
+    /// <summary>
+    /// Verdadeiro quando a mensagem mais recente é do usuário, ou seja, há pergunta sem resposta do mentor.
+    /// </summary>
+    public bool AwaitsMentorReply => LastMessage()?.Role == MessageRole.User;
+
     public static StudySession Start(string userId, SessionTitle title, StudyTopic topic, StudyLevel level, DateTime utcNow)
     {
         if (string.IsNullOrWhiteSpace(userId))
@@ -72,4 +82,31 @@ public class StudySession
 
         return message;
     }
+
+    /// <summary>
+    /// Registra a resposta do mentor de IA.
+    /// Invariante: o mentor só responde a uma pergunta pendente, isto é, a mensagem mais recente
+    /// precisa ser do usuário. Isso impede resposta em sessão vazia e duas respostas seguidas.
+    /// O usuário, por outro lado, pode mandar várias mensagens antes de uma resposta.
+    /// </summary>
+    public Message AddMentorReply(MessageContent content, TokenUsage usage, DateTime utcNow)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        ArgumentNullException.ThrowIfNull(usage);
+        Guard.Utc(utcNow, "Message time");
+
+        if (!AwaitsMentorReply)
+        {
+            throw new DomainException("The mentor can only reply to a pending user message");
+        }
+
+        var message = new Message(Id, MessageRole.Assistant, content, utcNow, usage);
+        _messages.Add(message);
+        UpdatedAt = utcNow;
+
+        return message;
+    }
+
+    // A coleção carregada pelo EF não tem ordem garantida, então a ordem vem de CreatedAt.
+    private Message? LastMessage() => _messages.MaxBy(m => m.CreatedAt);
 }
