@@ -69,4 +69,33 @@ public class StudySessionPersistenceTests
         Assert.Null(await new StudySessionQueries(context).GetDetailsAsync("intruder", session.Id));
         Assert.Empty(await new StudySessionQueries(context).ListByUserAsync("intruder"));
     }
+
+    [Fact]
+    public async Task Mentor_reply_persists_token_usage_and_counts_per_owner()
+    {
+        var database = Guid.NewGuid().ToString();
+        Guid sessionId;
+
+        await using (var context = NewContext(database))
+        {
+            var session = StudySession.Start("user-1", SessionTitle.From("Agregados"), StudyTopic.From("Fronteiras"), StudyLevel.Beginner, Now);
+            session.AddUserMessage(MessageContent.From("pergunta"), Now.AddMinutes(1));
+            session.AddMentorReply(MessageContent.From("resposta"), TokenUsage.Of(300, 120), Now.AddMinutes(2));
+            new StudySessionRepository(context).Add(session);
+            await context.SaveChangesAsync();
+            sessionId = session.Id;
+        }
+
+        await using (var context = NewContext(database))
+        {
+            var session = await new StudySessionRepository(context).GetOwnedAsync(sessionId, "user-1");
+            Assert.Equal(420, session!.TokensUsed);
+            Assert.False(session.AwaitsMentorReply);
+
+            var queries = new StudySessionQueries(context);
+            Assert.Equal(1, await queries.CountMentorRepliesSinceAsync("user-1", Now));
+            Assert.Equal(0, await queries.CountMentorRepliesSinceAsync("user-1", Now.AddMinutes(3)));
+            Assert.Equal(0, await queries.CountMentorRepliesSinceAsync("user-2", Now));
+        }
+    }
 }

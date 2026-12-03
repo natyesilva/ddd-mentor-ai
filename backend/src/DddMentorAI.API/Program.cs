@@ -1,10 +1,12 @@
 using DddMentorAI.Application.Interfaces.Persistence;
 using DddMentorAI.Application.Interfaces.Queries;
 using DddMentorAI.Application.Interfaces.Services;
+using DddMentorAI.Application.Mentor;
 using DddMentorAI.Application.Services;
 using DddMentorAI.Domain.Repositories;
 using DddMentorAI.Infrastructure.Data;
 using DddMentorAI.Infrastructure.Identity;
+using DddMentorAI.Infrastructure.Mentor;
 using DddMentorAI.Infrastructure.Persistence;
 using DddMentorAI.Infrastructure.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
@@ -117,6 +119,12 @@ builder.Services.AddScoped<IUnitOfWork>(sp => sp.GetRequiredService<AppDbContext
 builder.Services.AddScoped<IStudySessionRepository, StudySessionRepository>();
 builder.Services.AddScoped<IStudySessionQueries, StudySessionQueries>();
 builder.Services.AddScoped<IStudySessionService, StudySessionService>();
+
+// Mentor de IA. A chave vem de user-secrets (Anthropic:ApiKey) ou da variável Anthropic__ApiKey.
+// Sem chave a API sobe; o mentor responde como indisponível e a mensagem do usuário continua salva.
+builder.Services.AddSingleton(builder.Configuration.GetSection(MentorOptions.SectionName).Get<MentorOptions>() ?? new MentorOptions());
+builder.Services.AddSingleton(builder.Configuration.GetSection(AnthropicOptions.SectionName).Get<AnthropicOptions>() ?? new AnthropicOptions());
+builder.Services.AddSingleton<IMentorAssistant, ClaudeMentorAssistant>();
 
 var app = builder.Build();
 

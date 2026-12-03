@@ -4,6 +4,7 @@ using DddMentorAI.Application.DTOs.Responses.StudySession;
 using DddMentorAI.Application.Interfaces.Persistence;
 using DddMentorAI.Application.Interfaces.Queries;
 using DddMentorAI.Application.Interfaces.Services;
+using DddMentorAI.Application.Mentor;
 using DddMentorAI.Domain.Common;
 using DddMentorAI.Domain.Entities;
 using DddMentorAI.Domain.Repositories;
@@ -19,9 +20,16 @@ public class StudySessionService : IStudySessionService
 {
     private const string NotFound = "Study session not found";
 
+    private const string NoPendingMessage = "There is no user message waiting for a mentor reply";
+    private const string MentorUnavailable = "The mentor is unavailable right now. Your message was saved; try again later.";
+    private const string SessionTokenLimit = "This session reached its token limit for mentor replies";
+    private const string DailyReplyLimit = "Daily mentor reply limit reached";
+
     private readonly IStudySessionRepository _sessions;
     private readonly IStudySessionQueries _queries;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IMentorAssistant _mentor;
+    private readonly MentorOptions _mentorOptions;
     private readonly TimeProvider _clock;
     private readonly ILogger<StudySessionService> _logger;
 
@@ -29,12 +37,16 @@ public class StudySessionService : IStudySessionService
         IStudySessionRepository sessions,
         IStudySessionQueries queries,
         IUnitOfWork unitOfWork,
+        IMentorAssistant mentor,
+        MentorOptions mentorOptions,
         TimeProvider clock,
         ILogger<StudySessionService> logger)
     {
         _sessions = sessions;
         _queries = queries;
         _unitOfWork = unitOfWork;
+        _mentor = mentor;
+        _mentorOptions = mentorOptions;
         _clock = clock;
         _logger = logger;
     }
@@ -112,29 +124,124 @@ public class StudySessionService : IStudySessionService
         }
     }
 
-    public async Task<ApiResponse<MessageResponse>> CreateMessageAsync(string userId, Guid sessionId, CreateMessageRequest request, CancellationToken cancellationToken = default)
+    public async Task<ApiResponse<ConversationTurnResponse>> CreateMessageAsync(string userId, Guid sessionId, CreateMessageRequest request, CancellationToken cancellationToken = default)
     {
+        StudySession? session;
+        Message userMessage;
         try
         {
-            var session = await _sessions.GetOwnedAsync(sessionId, userId, cancellationToken);
+            session = await _sessions.GetOwnedAsync(sessionId, userId, cancellationToken);
             if (session is null)
             {
-                return ApiResponse<MessageResponse>.ErrorResponse(NotFound);
+                return ApiResponse<ConversationTurnResponse>.ErrorResponse(NotFound);
             }
 
-            var message = session.AddUserMessage(MessageContent.From(request.Content), Now());
+            // Primeiro commit: a pergunta do usuário fica salva mesmo que o mentor falhe depois.
+            userMessage = session.AddUserMessage(MessageContent.From(request.Content), Now());
             await _unitOfWork.SaveChangesAsync(cancellationToken);
-
-            return ApiResponse<MessageResponse>.SuccessResponse(ToResponse(message), "Message created successfully");
         }
         catch (DomainException ex)
         {
-            return ApiResponse<MessageResponse>.ErrorResponse(ex.Message);
+            return ApiResponse<ConversationTurnResponse>.ErrorResponse(ex.Message);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Error creating message");
-            return ApiResponse<MessageResponse>.ErrorResponse("An error occurred while creating the message");
+            return ApiResponse<ConversationTurnResponse>.ErrorResponse("An error occurred while creating the message");
+        }
+
+        var (reply, error) = await TryMentorReplyAsync(session, userId, cancellationToken);
+
+        var turn = new ConversationTurnResponse
+        {
+            UserMessage = ToResponse(userMessage),
+            MentorReply = reply is null ? null : ToResponse(reply),
+            MentorError = error
+        };
+
+        return ApiResponse<ConversationTurnResponse>.SuccessResponse(turn,
+            reply is null ? "Message saved; mentor reply pending" : "Message created successfully");
+    }
+
+    public async Task<ApiResponse<MessageResponse>> RequestMentorReplyAsync(string userId, Guid sessionId, CancellationToken cancellationToken = default)
+    {
+        StudySession? session;
+        try
+        {
+            session = await _sessions.GetOwnedAsync(sessionId, userId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Error loading study session for mentor reply");
+            return ApiResponse<MessageResponse>.ErrorResponse("An error occurred while requesting the mentor reply");
+        }
+
+        if (session is null)
+        {
+            return ApiResponse<MessageResponse>.ErrorResponse(NotFound);
+        }
+
+        if (!session.AwaitsMentorReply)
+        {
+            return ApiResponse<MessageResponse>.ErrorResponse(NoPendingMessage);
+        }
+
+        var (reply, error) = await TryMentorReplyAsync(session, userId, cancellationToken);
+
+        return reply is null
+            ? ApiResponse<MessageResponse>.ErrorResponse(error!)
+            : ApiResponse<MessageResponse>.SuccessResponse(ToResponse(reply), "Mentor reply created successfully");
+    }
+
+    /// <summary>
+    /// Aplica os limites de custo, chama o mentor e grava a resposta (segundo commit).
+    /// Nunca lança por falha do provedor: devolve o motivo para o chamador.
+    /// </summary>
+    private async Task<(Message? Reply, string? Error)> TryMentorReplyAsync(StudySession session, string userId, CancellationToken cancellationToken)
+    {
+        // O teto é checado antes da chamada: a última resposta pode passar dele em até MaxOutputTokens + contexto.
+        if (session.TokensUsed >= _mentorOptions.MaxTokensPerSession)
+        {
+            return (null, SessionTokenLimit);
+        }
+
+        try
+        {
+            var startOfDay = Now().Date;
+            var repliesToday = await _queries.CountMentorRepliesSinceAsync(userId, startOfDay, cancellationToken);
+            if (repliesToday >= _mentorOptions.MaxRepliesPerUserPerDay)
+            {
+                return (null, DailyReplyLimit);
+            }
+
+            MentorReply answer;
+            try
+            {
+                answer = await _mentor.ReplyAsync(MentorConversation.BuildRequest(session, _mentorOptions), cancellationToken);
+            }
+            catch (MentorUnavailableException ex)
+            {
+                _logger.LogWarning(ex, "Mentor unavailable for session {SessionId}", session.Id);
+                return (null, MentorUnavailable);
+            }
+
+            var reply = session.AddMentorReply(
+                MessageContent.From(answer.Content),
+                TokenUsage.Of(answer.InputTokens, answer.OutputTokens),
+                Now());
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+
+            return (reply, null);
+        }
+        catch (DomainException ex)
+        {
+            _logger.LogWarning(ex, "Mentor reply rejected by the domain for session {SessionId}", session.Id);
+            return (null, MentorUnavailable);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Error creating mentor reply for session {SessionId}", session.Id);
+            return (null, MentorUnavailable);
         }
     }
 

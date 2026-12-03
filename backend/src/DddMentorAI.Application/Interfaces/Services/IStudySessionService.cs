@@ -30,7 +30,13 @@ public interface IStudySessionService
     Task<ApiResponse<List<MessageResponse>>> GetMessagesAsync(string userId, Guid sessionId, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Cria uma nova mensagem em uma sessão do usuário autenticado.
+    /// Grava a mensagem do usuário e, em seguida, tenta obter a resposta do mentor.
+    /// A mensagem do usuário fica salva mesmo quando a resposta falha.
     /// </summary>
-    Task<ApiResponse<MessageResponse>> CreateMessageAsync(string userId, Guid sessionId, CreateMessageRequest request, CancellationToken cancellationToken = default);
+    Task<ApiResponse<ConversationTurnResponse>> CreateMessageAsync(string userId, Guid sessionId, CreateMessageRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Pede de novo a resposta do mentor para a pergunta pendente (após falha ou limite).
+    /// </summary>
+    Task<ApiResponse<MessageResponse>> RequestMentorReplyAsync(string userId, Guid sessionId, CancellationToken cancellationToken = default);
 }

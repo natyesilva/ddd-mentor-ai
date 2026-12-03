@@ -83,4 +83,71 @@ public class StudySessionTests
         Assert.True(session.IsOwnedBy("user-1"));
         Assert.False(session.IsOwnedBy("user-2"));
     }
+
+    [Fact]
+    public void AddMentorReply_answers_pending_user_message()
+    {
+        var session = NewSession();
+        session.AddUserMessage(MessageContent.From("O que é um agregado?"), Now.AddMinutes(1));
+
+        var reply = session.AddMentorReply(MessageContent.From("Uma fronteira de consistência."), TokenUsage.Of(300, 120), Now.AddMinutes(2));
+
+        Assert.Equal(MessageRole.Assistant, reply.Role);
+        Assert.Equal(300, reply.InputTokens);
+        Assert.Equal(120, reply.OutputTokens);
+        Assert.Equal(Now.AddMinutes(2), session.UpdatedAt);
+        Assert.Equal(420, session.TokensUsed);
+        Assert.False(session.AwaitsMentorReply);
+    }
+
+    [Fact]
+    public void AddMentorReply_rejects_empty_session()
+    {
+        var session = NewSession();
+
+        Assert.Throws<DomainException>(() =>
+            session.AddMentorReply(MessageContent.From("resposta"), TokenUsage.Of(1, 1), Now.AddMinutes(1)));
+        Assert.Empty(session.Messages);
+    }
+
+    [Fact]
+    public void AddMentorReply_rejects_two_replies_in_a_row()
+    {
+        var session = NewSession();
+        session.AddUserMessage(MessageContent.From("pergunta"), Now.AddMinutes(1));
+        session.AddMentorReply(MessageContent.From("resposta"), TokenUsage.Of(1, 1), Now.AddMinutes(2));
+
+        Assert.Throws<DomainException>(() =>
+            session.AddMentorReply(MessageContent.From("outra"), TokenUsage.Of(1, 1), Now.AddMinutes(3)));
+        Assert.Equal(2, session.Messages.Count);
+    }
+
+    [Fact]
+    public void User_can_send_several_messages_before_a_reply()
+    {
+        var session = NewSession();
+        session.AddUserMessage(MessageContent.From("primeira"), Now.AddMinutes(1));
+        session.AddUserMessage(MessageContent.From("segunda"), Now.AddMinutes(2));
+
+        Assert.True(session.AwaitsMentorReply);
+        session.AddMentorReply(MessageContent.From("resposta"), TokenUsage.Of(1, 1), Now.AddMinutes(3));
+        Assert.Equal(3, session.Messages.Count);
+    }
+
+    [Fact]
+    public void User_messages_do_not_count_tokens()
+    {
+        var session = NewSession();
+        var message = session.AddUserMessage(MessageContent.From("pergunta"), Now.AddMinutes(1));
+
+        Assert.Null(message.InputTokens);
+        Assert.Equal(0, session.TokensUsed);
+    }
+
+    [Fact]
+    public void TokenUsage_rejects_negative_values()
+    {
+        Assert.Throws<DomainException>(() => TokenUsage.Of(-1, 0));
+        Assert.Throws<DomainException>(() => TokenUsage.Of(0, -1));
+    }
 }

@@ -16,4 +16,9 @@ public interface IStudySessionQueries
     /// Retorna null quando a sessão não existe ou não pertence ao usuário.
     /// </summary>
     Task<List<MessageResponse>?> GetMessagesAsync(string userId, Guid sessionId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Respostas do mentor em sessões do usuário desde <paramref name="sinceUtc"/> (limite diário).
+    /// </summary>
+    Task<int> CountMentorRepliesSinceAsync(string userId, DateTime sinceUtc, CancellationToken cancellationToken = default);
 }
